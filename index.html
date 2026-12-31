@@ -1063,7 +1063,7 @@ button.settings-row:active{background:#eef2f7}
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
             <span id="exportBtnText">Export Excel (.xlsx)</span>
           </button>
-          <p class="hint" style="margin-top:10px">Uses the built-in TASL workbook format — no template upload needed. Supports up to 31 days per report. Requires an internet connection for ExcelJS.</p>
+          <p class="hint" style="margin-top:10px">Uses the built-in TASL workbook format — no template upload needed. Always exports the exact calendar month (day 1 to 28/29/30/31) with Sundays marked Week off. Requires an internet connection for ExcelJS.</p>
         </div>
       </section>
 
@@ -1330,6 +1330,18 @@ function computeSummary(dates){
   return {workingDays,weeklyOffs,taslHolidays,absentDays,totalMinutes,totalOvertimeMinutes,billingDays};
 }
 
+function monthDates(mKey){
+  const [y,m]=mKey.split('-').map(Number);
+  const lastDay=new Date(y,m,0).getDate();
+  const out=[];
+  for(let d=1;d<=lastDay;d++)out.push(new Date(y,m-1,d));
+  return out;
+}
+function excelDate(key){
+  const [y,m,d]=key.split('-').map(Number);
+  return new Date(Date.UTC(y,m-1,d));
+}
+
 function render(){
   const dates=periodDates(), days=dates.length;
   const startDt=parseDate(periodStart);
@@ -1337,14 +1349,20 @@ function render(){
   const shortMonth=startDt.toLocaleDateString('en-IN',{month:'short',year:'numeric'});
   const shortRange=`${fmtShortDate(periodStart)} – ${fmtShortDate(periodEnd)}`;
 
+  const fullMonthDates=monthDates(selectedMonth);
+  const fmStart=dateKey(fullMonthDates[0]);
+  const fmEnd=dateKey(fullMonthDates[fullMonthDates.length-1]);
+  const fmDays=fullMonthDates.length;
+  const fmLong=parseDate(fmStart).toLocaleDateString('en-IN',{month:'long',year:'numeric'});
+
   $('periodMonth').value=selectedMonth;
   $('monthChipText').textContent=shortMonth;
   $('sidebarMonthName').textContent=longMonth;
   $('sidebarRangeText').textContent=shortRange;
   $('periodLabel').textContent=`${longMonth} (${periodStart} to ${periodEnd}) · ${days} days`;
   $('settingsPeriodDesc').textContent=`${longMonth} (${periodStart} to ${periodEnd})`;
-  $('exportMonthTitle').textContent=longMonth;
-  $('exportRangeSub').textContent=`${periodStart} to ${periodEnd} · ${days} day${days===1?'':'s'}`;
+  $('exportMonthTitle').textContent=fmLong;
+  $('exportRangeSub').textContent=`${fmStart} to ${fmEnd} · ${fmDays} days`;
   $('sidePeriodSub').textContent=`${longMonth} · tap any date to edit`;
 
   const savedCount=Object.keys(records).length;
@@ -1373,8 +1391,8 @@ function render(){
   $('cntMissing').textContent=missing.length;
   $('cntOff').textContent=hol.length;
 
-  const sum=computeSummary(dates);
-  $('sumTotalDays').textContent=days;
+  const sum=computeSummary(fullMonthDates);
+  $('sumTotalDays').textContent=fmDays;
   $('sumWorkDays').textContent=sum.workingDays;
   $('sumBillingDays').textContent=sum.billingDays;
   $('sumHours').textContent=durText(sum.totalMinutes);
@@ -1708,20 +1726,21 @@ async function exportExcelReport(){
   if(btn)btn.disabled=true;
   if(btnTxt)btnTxt.textContent='Generating Excel…';
   try{
-    const start=periodStart,dates=periodDates(),count=dates.length;
-    if(count>31){alert('The original company template supports one calendar month per report.');return}
+    const dates=monthDates(selectedMonth),count=dates.length;
+    const firstKey=dateKey(dates[0]);
     const wb=new ExcelJS.Workbook();
     await wb.xlsx.load(builtInTemplateBuffer());
     wb.calcProperties={fullCalcOnLoad:true,forceFullCalc:true,calcMode:'auto'};
     const ws=wb.worksheets.find(s=>/^Dec 2026$/i.test(s.name))||wb.worksheets[0];
-    ws.name=parseDate(start).toLocaleDateString('en-US',{month:'short',year:'numeric'});
-    ws.getCell(5,3).value=parseDate(start);ws.getCell(5,3).numFmt='mmm-yyyy';
+    const headerDate=excelDate(firstKey);
+    ws.name=headerDate.toLocaleDateString('en-US',{month:'short',year:'numeric',timeZone:'UTC'});
+    ws.getCell(5,3).value=headerDate;ws.getCell(5,3).numFmt='mmm-yyyy';
     for(let i=0;i<31;i++){
       const row=16+i,valid=i<count;
       const cells={sr:ws.getCell(row,1),date:ws.getCell(row,2),status:ws.getCell(row,3),tin:ws.getCell(row,4),tout:ws.getCell(row,5),activity:ws.getCell(row,9),remarks:ws.getCell(row,10)};
       if(!valid){cells.sr.value=null;cells.date.value=null;cells.status.value=null;cells.tin.value=null;cells.tout.value=null;cells.activity.value=null;cells.remarks.value=null;continue}
-      const dt=dates[i],key=dateKey(dt),r=recordForDate(key);
-      cells.sr.value=i+1;cells.date.value=dt;cells.date.numFmt='dd-mmm-yyyy';
+      const key=dateKey(dates[i]),r=recordForDate(key);
+      cells.sr.value=i+1;cells.date.value=excelDate(key);cells.date.numFmt='dd-mmm-yyyy';
       cells.status.value=r?(r.status||null):null;
       cells.tin.value=r&&!isHoliday(r.status)?excelTime(r.inTime):null;
       cells.tout.value=r&&!isHoliday(r.status)?excelTime(r.outTime):null;
